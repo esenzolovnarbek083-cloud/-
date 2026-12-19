@@ -118,7 +118,7 @@ async function runRound(){
    $('count').textContent='КРИЧИ!';sample();
    roundTimer=setTimeout(async()=>{cancelAnimationFrame(raf);await stopMic();$('count').textContent='🏁';$('score').textContent=peak+'%';setStatus('playerStatus','Результат отправлен!');
     await db.ref('rooms/'+roomCode+'/results/'+uid).set({name:displayName,score:peak,roundId:activeRound,at:firebase.database.ServerValue.TIMESTAMP});
-   },60000);
+   },30000);
   }};roundTimer=setTimeout(tick,1000);
  }catch(e){setStatus('playerStatus','Не удалось включить микрофон. Проверьте разрешение браузера.')}
 }
