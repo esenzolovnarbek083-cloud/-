@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Громкая гонка</title>
+<style>
+:root{font-family:system-ui,-apple-system,Arial,sans-serif;color:#f7f7fb;background:#10131c}
+*{box-sizing:border-box}body{margin:0;padding:20px;background:radial-gradient(circle at top,#26334d,#10131c 65%);min-height:100vh}
+main{max-width:760px;margin:auto}.card{background:#1b2231;border:1px solid #39445b;border-radius:20px;padding:20px;margin:14px 0}
+h1{text-align:center;font-size:clamp(30px,7vw,52px);margin:12px 0}.sub{text-align:center;color:#b8c3d9}
+input,button{font:inherit;border-radius:12px;padding:13px;border:1px solid #52617b;width:100%;margin:6px 0}
+input{background:#101827;color:white}button{background:#ffb000;color:#171717;font-weight:800;border:0;cursor:pointer;min-height:48px}
+button.alt{background:#35435d;color:white}button:disabled{opacity:.45;cursor:not-allowed}
+.hidden{display:none}.big{text-align:center;font-size:64px;font-weight:900;margin:12px}.meter{height:22px;background:#35435d;border-radius:20px;overflow:hidden}.bar{height:100%;width:0;background:#ffb000}
+.row{display:flex;justify-content:space-between;gap:10px;padding:10px;border-bottom:1px solid #39445b}.muted{color:#b8c3d9;font-size:14px}.tag{display:inline-block;background:#35435d;padding:5px 9px;border-radius:20px;font-size:12px}
+ol{padding-left:24px}li{padding:9px;border-bottom:1px solid #39445b}li strong{float:right}.status{text-align:center;font-weight:800;min-height:28px}
+</style>
+</head>
+<body><main>
+<h1>🏁 ГРОМКАЯ ГОНКА</h1><p class="sub">Кто громче всех? Проверь свой голос!</p>
+<section id="join" class="card">
+<h2>📱 Участник</h2>
+<label>Код гонки<input id="room" placeholder="Например: KSTU26" maxlength="16"></label>
+<label>Твоё имя<input id="name" placeholder="Имя участника" maxlength="24"></label>
+<button id="joinBtn">ВОЙТИ В ГОНКУ</button>
+<p class="muted">Нужен доступ к микрофону. Измеряется относительный уровень сигнала, а не сертифицированные децибелы.</p>
+</section>
+<section id="player" class="card hidden">
+<div class="row"><span>Участник</span><strong id="playerName"></strong></div>
+<div class="status" id="playerStatus">Ожидаем старт ведущего…</div>
+<div class="big" id="count">—</div>
+<div class="meter"><div class="bar" id="bar"></div></div>
+<div class="row"><span>Текущая громкость</span><strong id="level">0%</strong></div>
+<div class="row"><span>Твой результат</span><strong id="score">—</strong></div>
+<button id="micBtn" class="alt">ПРОВЕРИТЬ МИКРОФОН</button>
+<p class="muted">Во время попытки кричи в микрофон телефона. Не кричи прямо в ухо и не используй наушники.</p>
+</section>
+<section id="admin" class="card hidden">
+<h2>🖥️ Панель ведущего <span class="tag">ЭКРАН ПРОЕКТОРА</span></h2>
+<label>Код комнаты<input id="adminRoom" maxlength="16" value="KSTU26"></label>
+<button id="createRoom">ОТКРЫТЬ / ОБНОВИТЬ КОМНАТУ</button>
+<button id="startRound">🚦 НАЧАТЬ НОВЫЙ ЗАЕЗД</button>
+<div class="status" id="adminStatus">Подключение…</div>
+<h3>🏆 Рейтинг участников</h3><ol id="leaderboard"><li>Пока нет результатов</li></ol>
+<p class="muted">Откройте эту страницу на проекторе с параметром ?admin=1. Участникам отправьте обычную ссылку и код комнаты.</p>
+</section>
+<p class="muted" style="text-align:center">Громкая гонка • Для мероприятий и сценических конкурсов</p>
+</main>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script>
+/* ВСТАВЬТЕ СЮДА КОНФИГУРАЦИЮ СВОЕГО ПРОЕКТА FIREBASE */
+const firebaseConfig = {
+  apiKey: "PASTE_API_KEY",
+  authDomain: "PASTE_PROJECT.firebaseapp.com",
+  databaseURL: "https://PASTE_PROJECT-default-rtdb.firebaseio.com",
+  projectId: "PASTE_PROJECT",
+  appId: "PASTE_APP_ID"
+};
+const $=id=>document.getElementById(id);
+const isAdmin=new URLSearchParams(location.search).get('admin')==='1';
+let db,uid,roomCode='',displayName='',joined=false,activeRound='',audioStream=null,audioCtx=null,analyser=null,raf=0,roundTimer=null,peak=0;
+function show(id){$(id).classList.remove('hidden')}
+function hide(id){$(id).classList.add('hidden')}
+function setStatus(id,msg){$(id).textContent=msg}
+function cleanRoom(s){return (s||'').toUpperCase().replace(/[^A-Z0-9_-]/g,'').slice(0,16)}
+function initFirebase(){
+ if(firebaseConfig.apiKey.startsWith('PASTE_')){alert('Сначала добавьте конфигурацию Firebase в index.html. Инструкция — в README.');return false}
+ if(!firebase.apps.length)firebase.initializeApp(firebaseConfig);
+ db=firebase.database();return true;
+}
+async function auth(){
+ await firebase.auth().signInAnonymously();uid=firebase.auth().currentUser.uid;
+}
+async function stopMic(){
+ cancelAnimationFrame(raf);clearTimeout(roundTimer);
+ if(audioStream)audioStream.getTracks().forEach(t=>t.stop());audioStream=null;
+ if(audioCtx){await audioCtx.close();audioCtx=null}analyser=null;
+}
+async function startMic(){
+ audioStream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+ audioCtx=new (window.AudioContext||window.webkitAudioContext)();await audioCtx.resume();
+ analyser=audioCtx.createAnalyser();analyser.fftSize=2048;
+ audioCtx.createMediaStreamSource(audioStream).connect(analyser);
+}
+function sample(){
+ if(!analyser)return;
+ const a=new Uint8Array(analyser.fftSize);analyser.getByteTimeDomainData(a);
+ let sum=0,pk=0;for(let x of a){let v=Math.abs(x-128)/128;sum+=v*v;pk=Math.max(pk,v)}
+ const rms=Math.sqrt(sum/a.length);
+ // Relative 0–100 score, not calibrated dB.
+ const val=Math.min(100,Math.round(Math.max(rms*210,pk*48)));
+ $('bar').style.width=val+'%';$('level').textContent=val+'%';peak=Math.max(peak,val);
+ raf=requestAnimationFrame(sample);
+}
+async function joinRace(){
+ if(!initFirebase())return;
+ roomCode=cleanRoom($('room').value);displayName=$('name').value.trim().slice(0,24);
+ if(!roomCode||!displayName){alert('Введите код гонки и имя.');return}
+ try{
+  await auth();joined=true;show('player');hide('join');$('playerName').textContent=displayName;
+  await db.ref('rooms/'+roomCode+'/players/'+uid).set({name:displayName,joinedAt:firebase.database.ServerValue.TIMESTAMP});
+  db.ref('rooms/'+roomCode+'/state').on('value',snap=>{
+   const s=snap.val();if(!s)return;
+   if(s.roundId&&s.roundId!==activeRound){activeRound=s.roundId;runRound();}
+  });
+  $('micBtn').onclick=async()=>{try{await startMic();setStatus('playerStatus','Микрофон работает ✓');await stopMic()}catch(e){setStatus('playerStatus','Нет доступа к микрофону. Разрешите его в браузере.')}};
+ }catch(e){alert('Не удалось подключиться: '+e.message)}
+}
+async function runRound(){
+ try{
+  await stopMic();await startMic();peak=0;
+  setStatus('playerStatus','Приготовься!');let n=3;$('count').textContent=n;
+  const tick=()=>{n--;if(n>0){$('count').textContent=n;roundTimer=setTimeout(tick,1000)}else{
+   $('count').textContent='КРИЧИ!';sample();
+   roundTimer=setTimeout(async()=>{cancelAnimationFrame(raf);await stopMic();$('count').textContent='🏁';$('score').textContent=peak+'%';setStatus('playerStatus','Результат отправлен!');
+    await db.ref('rooms/'+roomCode+'/results/'+uid).set({name:displayName,score:peak,roundId:activeRound,at:firebase.database.ServerValue.TIMESTAMP});
+   },5000);
+  }};roundTimer=setTimeout(tick,1000);
+ }catch(e){setStatus('playerStatus','Не удалось включить микрофон. Проверьте разрешение браузера.')}
+}
+function watchBoard(code){
+ db.ref('rooms/'+code+'/results').on('value',snap=>{
+  const vals=Object.values(snap.val()||{}).sort((a,b)=>(b.score||0)-(a.score||0));
+  $('leaderboard').innerHTML=vals.length?vals.map((v,i)=>`<li>${i===0?'🥇':i===1?'🥈':i===2?'🥉':(i+1)+'.'} ${escapeHtml(v.name)} <strong>${v.score}%</strong></li>`).join(''):'<li>Пока нет результатов</li>';
+ });
+}
+function escapeHtml(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+async function setupAdmin(){
+ if(!initFirebase())return;await auth();show('admin');hide('join');
+ let code=cleanRoom(new URLSearchParams(location.search).get('room')||'KSTU26');$('adminRoom').value=code;watchBoard(code);
+ $('createRoom').onclick=()=>{code=cleanRoom($('adminRoom').value);if(!code)return;watchBoard(code);setStatus('adminStatus','Комната '+code+' готова. Код сообщите участникам.')};
+ $('startRound').onclick=async()=>{code=cleanRoom($('adminRoom').value);if(!code)return;const roundId=String(Date.now());await db.ref('rooms/'+code+'/results').remove();await db.ref('rooms/'+code+'/state').set({roundId,startedAt:firebase.database.ServerValue.TIMESTAMP});watchBoard(code);setStatus('adminStatus','Заезд запущен! Участники, кричите!')};
+ setStatus('adminStatus','Подключено. Код комнаты: '+code);
+}
+$('joinBtn').onclick=joinRace;
+if(isAdmin)setupAdmin();
+</script>
+</body></html>
